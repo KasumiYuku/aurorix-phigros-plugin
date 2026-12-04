@@ -381,11 +381,10 @@ fn clip_window(round: &Round) -> Option<(crate::videoclip::Entry, u64, u64)> {
 }
 
 async fn attach_clip_video(key: &str, before: Option<Round>, out: Outgoing) -> Outgoing {
-    let Some(round) = before.or_else(|| peek(Game::Clip, key)) else {
+    let Some((round, gone)) = clip_source(peek(Game::Clip, key), before) else {
         return out;
     };
-    let alive = peek(Game::Clip, key).is_some();
-    let final_clip = round.revealed || !alive;
+    let final_clip = round.revealed || gone;
     let Some((entry, start, length)) = clip_window(&round) else {
         return out;
     };
@@ -396,6 +395,11 @@ async fn attach_clip_video(key: &str, before: Option<Round>, out: Outgoing) -> O
         }),
         Err(_) => out,
     }
+}
+
+fn clip_source(current: Option<Round>, before: Option<Round>) -> Option<(Round, bool)> {
+    let gone = current.is_none();
+    Some((current.or(before)?, gone))
 }
 
 async fn run_video(
@@ -2506,6 +2510,26 @@ mod tests {
             .iter()
             .map(|piece| (piece.text, piece.keys.clone(), piece.given))
             .collect()
+    }
+
+    #[test]
+    fn clip_extends_with_the_round_after_the_command() {
+        let older = Round {
+            step: 1,
+            ..Round::default()
+        };
+        let newer = Round {
+            step: 2,
+            ..Round::default()
+        };
+        let (round, gone) =
+            clip_source(Some(newer.clone()), Some(older.clone())).expect("新一局必须出片");
+        assert_eq!(round.step, 2, "延长后的视频要用新的一格, 不能拿命令前的");
+        assert!(!gone, "局还在, 不算收局");
+        let (round, gone) = clip_source(None, Some(older.clone())).expect("收局仍要出片");
+        assert_eq!(round.step, 1, "收局沿用最后一格的取景");
+        assert!(gone, "局没了就是收局, 要带音频");
+        assert!(clip_source(None, None).is_none(), "没局就不出片");
     }
 
     #[test]
