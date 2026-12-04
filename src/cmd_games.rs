@@ -1,8 +1,7 @@
 use std::collections::HashMap;
 
 use aurorix_core::FairDeck;
-use rand::rngs::StdRng;
-use rand::{Rng, SeedableRng};
+use aurorix_fx::{compose, Phase, Recipe, Stage, STEPS as FX_STEPS};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use aurorix_plugin::{CommandSpec, Invocation, Outgoing, PluginError, RenderCard};
@@ -41,8 +40,6 @@ pub const CLIP_TIMEOUT: i64 = 300;
 
 pub const GUESS_STEP_INTERVAL: i64 = 10;
 
-pub const GUESS_STEPS: usize = 15;
-
 pub const HINT_COOLDOWN: i64 = 20;
 
 pub const EXTEND_COOLDOWN: i64 = 30;
@@ -65,38 +62,6 @@ pub const GUESS_FLOOR: f32 = 0.62;
 pub const VIDEO_RATE_LIMIT: usize = 2;
 
 pub const VIDEO_RATE_WINDOW: i64 = 60;
-
-pub const GUESS_OPEN_ZOOM: f64 = 0.26;
-
-pub const GUESS_OPEN_LEVEL: f64 = 0.24;
-
-pub const GUESS_OPEN_NOISE: f64 = 0.85;
-
-pub const GUESS_ZOOM_STEP: f64 = 1.15;
-
-pub const GUESS_LEVEL_STEP: f64 = 0.27;
-
-pub const GUESS_LEVEL_MAX: f64 = 0.78;
-
-pub const GUESS_NOISE_DECAY: f64 = 0.77;
-
-pub const GUESS_NOISE_FLOOR: f64 = 0.12;
-
-pub const GUESS_OP_JITTER: f64 = 0.04;
-
-pub const GUESS_OP_SEED: u64 = 0x5EED_2A17;
-
-pub const OP_ZOOM: &str = "zoom";
-
-pub const OP_CLEAR: &str = "clear";
-
-pub const OP_NOISE: &str = "noise";
-
-pub const OP_ZOOM_LABEL: &str = "视野扩大";
-
-pub const OP_CLEAR_LABEL: &str = "清晰度上升";
-
-pub const OP_NOISE_LABEL: &str = "干扰减弱";
 
 pub const CLIP_BASE_WINDOW: f64 = 4.0;
 
@@ -178,15 +143,6 @@ impl Game {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Stage {
-    pub step: usize,
-    pub zoom: f64,
-    pub level: f64,
-    pub noise: f64,
-    pub label: &'static str,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hint {
     pub label: String,
@@ -223,8 +179,7 @@ pub struct Round {
     pub song_id: String,
     pub title: String,
     pub code: String,
-    pub variant: String,
-    pub level: f64,
+    pub recipe: Recipe,
     pub start_at: i64,
     pub revealed: bool,
     pub opened: Vec<char>,
@@ -622,14 +577,9 @@ fn step_interval(game: Game) -> i64 {
 fn step_card(service: &Arc<PhigrosService>, round: &Round, now: i64) -> Outgoing {
     let out = match round.game {
         Game::Guess => {
-            let stage = stage_at(round.seed, current_step(round, now));
-            let label = if stage.label.is_empty() {
-                "再看一眼这张曲绘"
-            } else {
-                stage.label
-            };
+            let stage = fx_stage(round, now);
             let mut args = Args::new();
-            put(&mut args, "step", label);
+            put(&mut args, "step", stage_label(&stage));
             let out = service
                 .text("guess.step.plain", &args)
                 .card(guess_render(service, round, &stage, false));
@@ -760,58 +710,21 @@ fn code_of(seed: i64) -> String {
     format!("SIG-{:04X}", seed as u16)
 }
 
-pub fn op_plan(seed: i64) -> Vec<&'static str> {
-    let mut rng = StdRng::seed_from_u64((seed as u64) ^ GUESS_OP_SEED);
-    let mut slots: Vec<(f64, &'static str)> = Vec::with_capacity(GUESS_STEPS);
-    for (op, quota) in [(OP_ZOOM, 9_usize), (OP_CLEAR, 2_usize), (OP_NOISE, 4_usize)] {
-        for index in 0..quota {
-            let mut position = (index as f64 + 0.5) / quota as f64;
-            position += (rng.gen::<f64>() - 0.5) * 2.0 * GUESS_OP_JITTER;
-            slots.push((position, op));
-        }
-    }
-    slots.sort_by(|left, right| {
-        left.0
-            .partial_cmp(&right.0)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    slots.into_iter().map(|(_, op)| op).collect()
+pub fn fx_stage(round: &Round, now: i64) -> Stage {
+    aurorix_fx::stage(round.seed as u64, current_step(round, now))
 }
 
-pub fn stage_at(seed: i64, step: usize) -> Stage {
-    let plan = op_plan(seed);
-    let last = step.clamp(1, GUESS_STEPS + 1);
-    let mut stage = Stage {
-        step: 1,
-        zoom: GUESS_OPEN_ZOOM,
-        level: GUESS_OPEN_LEVEL,
-        noise: GUESS_OPEN_NOISE,
-        label: "",
-    };
-    for op in plan.iter().take(last - 1) {
-        match *op {
-            OP_ZOOM => {
-                stage.zoom = (stage.zoom * GUESS_ZOOM_STEP).min(1.0);
-                stage.label = OP_ZOOM_LABEL;
-            }
-            OP_CLEAR => {
-                stage.level = (stage.level + GUESS_LEVEL_STEP).min(GUESS_LEVEL_MAX);
-                stage.label = OP_CLEAR_LABEL;
-            }
-            OP_NOISE => {
-                stage.noise *= GUESS_NOISE_DECAY;
-                stage.label = OP_NOISE_LABEL;
-            }
-            _ => {}
-        }
+pub fn stage_label(stage: &Stage) -> &'static str {
+    match stage.phase {
+        Phase::Fog => "迷雾里只剩一点轮廓",
+        Phase::Break => "外壳正在裂开",
+        Phase::Detail => "细节浮出来了",
     }
-    stage.step = last;
-    stage
 }
 
 fn current_step(round: &Round, now: i64) -> usize {
     let elapsed = (now - round.start_at).max(0);
-    ((elapsed / GUESS_STEP_INTERVAL) as usize + 1).min(GUESS_STEPS + 1)
+    ((elapsed / GUESS_STEP_INTERVAL) as usize + 1).min(FX_STEPS + 1)
 }
 
 fn has_cover(service: &PhigrosService, song_id: &str) -> bool {
@@ -836,19 +749,15 @@ fn draw_song<'a>(service: &'a PhigrosService, session: &str) -> Option<&'a Song>
 
 fn start_guess(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing {
     let seed = fresh_seed();
-    let mut rng = StdRng::seed_from_u64(seed as u64);
     let Some(song) = draw_song(service, &format!("{key}:guess")) else {
         return PhigrosService::fail("曲库里抽不出带曲绘的曲子");
     };
-    let variants = guess::guess_variants();
-    let variant = variants[rng.gen_range(0..variants.len())].to_string();
     let round = Round {
         game: Game::Guess,
         song_id: song.id.clone(),
         title: song.title.clone(),
         code: code_of(seed),
-        variant,
-        level: GUESS_OPEN_LEVEL,
+        recipe: compose(seed as u64),
         start_at: now,
         seed,
         ..Round::default()
@@ -856,7 +765,7 @@ fn start_guess(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing {
     if !claim(Game::Guess, key, round.clone()) {
         return busy(Game::Guess);
     }
-    let stage = stage_at(round.seed, 1);
+    let stage = fx_stage(&round, now);
     let out = service
         .text("guess.start", &Args::new())
         .card(guess_render(service, &round, &stage, false));
@@ -864,26 +773,22 @@ fn start_guess(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing {
 }
 
 fn guess_render(service: &PhigrosService, round: &Round, stage: &Stage, r#final: bool) -> RenderCard {
-    let level = if r#final { 1.0 } else { stage.level };
-    let zoom = if r#final { 1.0 } else { stage.zoom };
-    let interference = if r#final { 0.0 } else { stage.noise };
     let request = GuessRequest {
         song_id: round.song_id.clone(),
-        variant: round.variant.clone(),
-        level,
-        zoom,
-        interference,
-        seed: round.seed,
+        recipe: round.recipe.clone(),
+        stage: *stage,
+        seed: round.seed as u64,
         code: round.code.clone(),
         r#final,
-        frame_zoom: if r#final { stage.zoom } else { 0.0 },
     };
     let (width, height) = guess::canvas_size(&request);
     let root = service.root().to_path_buf();
     let drawn = request.clone();
-    service.card(width, height, "猜曲绘", &request, move |kit| {
-        guess::draw(kit, &root, &drawn)
-    })
+    service
+        .card(width, height, "猜曲绘", &request, move |kit| {
+            guess::draw(kit, &root, &drawn)
+        })
+        .with_quality(guess::GUESS_QUALITY)
 }
 
 fn hint_guess(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing {
@@ -952,7 +857,6 @@ fn judge_notice(catalog: &Catalog, text: &str) -> String {
 
 fn over_guess(service: &Arc<PhigrosService>, round: &Round, head: &str) -> Outgoing {
     let now = crate::service::now_seconds();
-    let stage = stage_at(round.seed, current_step(round, now));
     let mut args = Args::new();
     put(&mut args, "title", round.title.clone());
     put(&mut args, "head", head);
@@ -960,7 +864,7 @@ fn over_guess(service: &Arc<PhigrosService>, round: &Round, head: &str) -> Outgo
     put(&mut args, "hints", hints_text(&round.hints));
     let out = service
         .text("guess.over", &args)
-        .card(guess_render(service, round, &stage, true));
+        .card(guess_render(service, round, &aurorix_fx::reveal(FX_STEPS), true));
     let out = crate::games_buttons::attach_over(out, Game::Guess, &round.title)
         .supersede(card_slot(Game::Guess));
     match service.catalog().song(&round.song_id) {
@@ -1455,7 +1359,6 @@ fn start_clip(
         song_id: song.id.clone(),
         title: song.title.clone(),
         code: code_of(seed),
-        variant: difficulty.name().to_string(),
         difficulty,
         start_at: now,
         seed,
@@ -1509,7 +1412,6 @@ fn start_letter(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing 
         song_id: String::from("letter"),
         title: titles.first().cloned().unwrap_or_default(),
         code: code_of(seed),
-        variant: String::new(),
         start_at: now,
         seed,
         boards,
@@ -2600,24 +2502,32 @@ mod tests {
     }
 
     #[test]
-    fn stage_plan_keeps_go_quotas_and_caps() {
-        let seed = 0x1234_5678_i64;
-        let plan = op_plan(seed);
-        assert_eq!(plan.len(), GUESS_STEPS);
-        assert_eq!(plan.iter().filter(|op| **op == OP_ZOOM).count(), 9);
-        assert_eq!(plan.iter().filter(|op| **op == OP_CLEAR).count(), 2);
-        assert_eq!(plan.iter().filter(|op| **op == OP_NOISE).count(), 4);
-        let opening = stage_at(seed, 1);
-        assert!((opening.zoom - GUESS_OPEN_ZOOM).abs() < f64::EPSILON);
-        assert!((opening.level - GUESS_OPEN_LEVEL).abs() < f64::EPSILON);
-        assert!((opening.noise - GUESS_OPEN_NOISE).abs() < f64::EPSILON);
-        assert!(opening.label.is_empty());
-        let last = stage_at(seed, GUESS_STEPS + 1);
-        assert!(last.zoom > 0.9 && last.zoom <= 1.0);
-        assert!(last.level <= GUESS_LEVEL_MAX);
-        assert!(last.noise >= GUESS_NOISE_FLOOR);
-        assert_eq!(stage_at(seed, 99).step, GUESS_STEPS + 1);
-        assert_eq!(GUESS_STEPS, 9 + 4 + 2);
+    fn guess_timeline_closes_readable_but_never_hands_out_the_artwork() {
+        assert_eq!(FX_STEPS, 15);
+        let seed = 0x1234_5678_u64;
+        let opening = aurorix_fx::stage(seed, 1);
+        assert!(opening.zoom <= 0.30, "{}", opening.zoom);
+        assert!(opening.amount >= 0.75, "{}", opening.amount);
+        assert_eq!(opening.hero, 1.0);
+        let closing = aurorix_fx::stage(seed, FX_STEPS);
+        assert!(!closing.is_clean(), "末步不许送出完整原画");
+        assert!((0.86..=0.92).contains(&closing.zoom), "{}", closing.zoom);
+        assert_eq!(closing.hero, 0.0);
+        assert_eq!(closing.accent, 0.0);
+        assert!(closing.texture <= 0.10, "{}", closing.texture);
+        assert!(aurorix_fx::reveal(FX_STEPS).is_clean());
+        assert_eq!(
+            stage_label(&aurorix_fx::stage(seed, 1)),
+            "迷雾里只剩一点轮廓"
+        );
+        let round = Round {
+            game: Game::Guess,
+            seed: seed as i64,
+            ..Round::default()
+        };
+        assert_eq!(current_step(&round, round.start_at), 1);
+        assert_eq!(current_step(&round, round.start_at + GUESS_STEP_INTERVAL * 40), FX_STEPS + 1);
+        assert_eq!(fx_stage(&round, round.start_at).phase, Phase::Fog);
     }
 
     #[test]

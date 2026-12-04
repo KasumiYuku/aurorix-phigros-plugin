@@ -12,6 +12,7 @@ description = "Phigros 查询与渲染插件"
 aurorix-assets = { path = "../../Aurorix-Rust/crates/aurorix-assets" }
 aurorix-buttons = { path = "../../Aurorix-Rust/crates/aurorix-buttons" }
 aurorix-core = { path = "../../Aurorix-Rust/crates/aurorix-core" }
+aurorix-fx = { path = "../../Aurorix-Rust/crates/aurorix-fx" }
 aurorix-db = { path = "../../Aurorix-Rust/crates/aurorix-db" }
 aurorix-plugin = { path = "../../Aurorix-Rust/crates/aurorix-plugin" }
 aurorix-render = { path = "../../Aurorix-Rust/crates/aurorix-render" }
