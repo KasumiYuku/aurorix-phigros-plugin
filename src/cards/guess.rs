@@ -81,6 +81,7 @@ pub struct GuessRequest {
     pub song_id: String,
     pub recipe: Recipe,
     pub stage: Stage,
+    pub frame_zoom: f64,
     pub seed: u64,
     pub code: String,
     pub r#final: bool,
@@ -238,46 +239,67 @@ fn ground(kit: &CanvasKit<'_>) {
     kit.canvas().draw_rect(page, &paint);
 }
 
-fn frame(kit: &CanvasKit<'_>, area: Rect) {
-    let x0 = area.left() + gp(GUESS_FRAME_TICK).round();
-    let y0 = area.top() + gp(GUESS_FRAME_TICK).round();
-    let x1 = area.right() - gp(GUESS_FRAME_TICK).round();
-    let y1 = area.bottom() - gp(GUESS_FRAME_TICK).round();
-    if x1 - x0 < gp(GUESS_FRAME_MIN) || y1 - y0 < gp(GUESS_FRAME_MIN) {
-        return;
+pub fn guess_window(area: Rect, seed: u64, reveal: f64) -> Option<Rect> {
+    if !(0.0..1.0).contains(&reveal) || area.width() <= 0.0 || area.height() <= 0.0 {
+        return None;
     }
+    let (cx, cy) = aurorix_fx::fragment_center(seed);
+    let left = (cx - reveal / 2.0).clamp(0.0, 1.0 - reveal);
+    let top = (cy - reveal / 2.0).clamp(0.0, 1.0 - reveal);
+    let width = f64::from(area.width());
+    let height = f64::from(area.height());
+    let x0 = area.left() + (left * width).round() as f32;
+    let y0 = area.top() + (top * height).round() as f32;
+    let x1 = area.left() + ((left + reveal) * width).round() as f32;
+    let y1 = area.top() + ((top + reveal) * height).round() as f32;
+    if x1 - x0 < gp(GUESS_FRAME_MIN) || y1 - y0 < gp(GUESS_FRAME_MIN) {
+        return None;
+    }
+    Some(Rect::from_ltrb(x0, y0, x1, y1))
+}
+
+fn frame(kit: &CanvasKit<'_>, area: Rect, seed: u64, reveal: f64) {
+    let Some(window) = guess_window(area, seed, reveal) else {
+        return;
+    };
+    for hole in [
+        Rect::from_ltrb(area.left(), area.top(), area.right(), window.top()),
+        Rect::from_ltrb(area.left(), window.bottom(), area.right(), area.bottom()),
+        Rect::from_ltrb(area.left(), window.top(), window.left(), window.bottom()),
+        Rect::from_ltrb(window.right(), window.top(), area.right(), window.bottom()),
+    ] {
+        if hole.width() > 0.0 && hole.height() > 0.0 {
+            sketch::ph_fill(kit, hole, GUESS_FRAME_DIM);
+        }
+    }
+    let line = gp(GUESS_FRAME_LINE).round().max(1.0);
     sketch::ph_fill(
         kit,
-        Rect::from_xywh(area.left(), area.top(), area.width(), y0 - area.top()),
-        GUESS_FRAME_DIM,
+        Rect::from_xywh(window.left(), window.top(), window.width(), line),
+        GUESS_ACCENT,
     );
     sketch::ph_fill(
         kit,
-        Rect::from_xywh(area.left(), y1, area.width(), area.bottom() - y1),
-        GUESS_FRAME_DIM,
+        Rect::from_xywh(window.left(), window.bottom() - line, window.width(), line),
+        GUESS_ACCENT,
     );
     sketch::ph_fill(
         kit,
-        Rect::from_xywh(area.left(), y0, x0 - area.left(), y1 - y0),
-        GUESS_FRAME_DIM,
+        Rect::from_xywh(window.left(), window.top(), line, window.height()),
+        GUESS_ACCENT,
     );
     sketch::ph_fill(
         kit,
-        Rect::from_xywh(x1, y0, area.right() - x1, y1 - y0),
-        GUESS_FRAME_DIM,
+        Rect::from_xywh(window.right() - line, window.top(), line, window.height()),
+        GUESS_ACCENT,
     );
-    let line = gp(GUESS_FRAME_LINE).round();
-    sketch::ph_fill(kit, Rect::from_xywh(x0, y0, x1 - x0, line), GUESS_ACCENT);
-    sketch::ph_fill(kit, Rect::from_xywh(x0, y1 - line, x1 - x0, line), GUESS_ACCENT);
-    sketch::ph_fill(kit, Rect::from_xywh(x0, y0, line, y1 - y0), GUESS_ACCENT);
-    sketch::ph_fill(kit, Rect::from_xywh(x1 - line, y0, line, y1 - y0), GUESS_ACCENT);
     let tick = gp(GUESS_FRAME_TICK).round();
     let thick = gp(GUESS_FRAME_THICK).round();
     let corners = [
-        (x0, y0, 1.0, 1.0),
-        (x1, y1, -1.0, -1.0),
-        (x0, y1, 1.0, -1.0),
-        (x1, y0, -1.0, 1.0),
+        (window.left(), window.top(), 1.0, 1.0),
+        (window.right(), window.bottom(), -1.0, -1.0),
+        (window.left(), window.bottom(), 1.0, -1.0),
+        (window.right(), window.top(), -1.0, 1.0),
     ];
     for (cx, cy, sx, sy) in corners {
         let ax = cx.min(cx + sx * tick);
@@ -347,9 +369,7 @@ pub fn draw(kit: &CanvasKit<'_>, root: &Path, req: &GuessRequest) {
     ground(kit);
     if puzzle(kit, root, req) && req.r#final {
         let area = guess_image_rect();
-        if area.width() > 0.0 && area.height() > 0.0 {
-            frame(kit, area);
-        }
+        frame(kit, area, req.seed, req.frame_zoom);
     }
     head(kit, req);
 }
@@ -364,10 +384,36 @@ mod tests {
             song_id: String::from("000AinSophAur.Yumeji.0"),
             recipe: aurorix_fx::compose(20260117),
             stage: aurorix_fx::stage(20260117, 4),
+            frame_zoom: 0.26,
             seed: 20260117,
             code: String::from("GX-71F3"),
             r#final: false,
         }
+    }
+
+    #[test]
+    fn answer_window_tracks_the_last_hint() {
+        let area = guess_image_rect();
+        let seed = 2026_0117_u64;
+        let opening = aurorix_fx::stage(seed, 1).zoom;
+        let window = guess_window(area, seed, opening).expect("开局就要有取景框");
+        let ratio_x = window.width() / area.width();
+        let ratio_y = window.height() / area.height();
+        assert!((ratio_x - 0.26).abs() < 0.02, "{ratio_x}");
+        assert!((ratio_y - 0.26).abs() < 0.02, "{ratio_y}");
+        assert!(window.left() >= area.left() && window.right() <= area.right());
+        assert!(window.top() >= area.top() && window.bottom() <= area.bottom());
+        assert!(guess_window(area, seed, 1.0).is_none(), "整图不该再画框");
+        assert!(guess_window(area, seed, 0.0).is_none());
+        let closing = guide_window(seed);
+        assert!(closing.width() > window.width());
+        assert!(closing.width() < area.width(), "末步也不该铺满整图");
+    }
+
+    fn guide_window(seed: u64) -> Rect {
+        let area = guess_image_rect();
+        let last = aurorix_fx::stage(seed, aurorix_fx::STEPS).zoom;
+        guess_window(area, seed, last).expect("末步也要有取景框")
     }
 
     #[test]
@@ -458,9 +504,10 @@ mod tests {
         let context = bench_context(&root);
         let seed = 2026_0117_u64;
         let recipe = aurorix_fx::compose(seed);
-        let request = |stage, r#final| GuessRequest {
+        let request = |stage: Stage, r#final: bool| GuessRequest {
             song_id: String::from("000AinSophAur.Yumeji.0"),
             recipe: recipe.clone(),
+            frame_zoom: if r#final { stage.zoom } else { 0.0 },
             stage,
             seed,
             code: String::from("SIG-1A2B"),

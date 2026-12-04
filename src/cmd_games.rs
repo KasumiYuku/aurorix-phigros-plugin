@@ -582,7 +582,7 @@ fn step_card(service: &Arc<PhigrosService>, round: &Round, now: i64) -> Outgoing
             put(&mut args, "step", stage_label(&stage));
             let out = service
                 .text("guess.step.plain", &args)
-                .card(guess_render(service, round, &stage, false));
+                .card(guess_render(service, round, &stage, 0.0, false));
             crate::games_buttons::attach(out, Game::Guess, true)
         }
         Game::Letter => {
@@ -767,15 +767,22 @@ fn start_guess(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing {
     let stage = fx_stage(&round, now);
     let out = service
         .text("guess.start", &Args::new())
-        .card(guess_render(service, &round, &stage, false));
+        .card(guess_render(service, &round, &stage, 0.0, false));
     crate::games_buttons::attach(out, Game::Guess, true)
 }
 
-fn guess_render(service: &PhigrosService, round: &Round, stage: &Stage, r#final: bool) -> RenderCard {
+fn guess_render(
+    service: &PhigrosService,
+    round: &Round,
+    stage: &Stage,
+    frame_zoom: f64,
+    r#final: bool,
+) -> RenderCard {
     let request = GuessRequest {
         song_id: round.song_id.clone(),
         recipe: round.recipe,
         stage: *stage,
+        frame_zoom,
         seed: round.seed as u64,
         code: round.code.clone(),
         r#final,
@@ -861,9 +868,10 @@ fn over_guess(service: &Arc<PhigrosService>, round: &Round, head: &str) -> Outgo
     put(&mut args, "head", head);
     put(&mut args, "elapsed", elapsed_text(now - round.start_at));
     put(&mut args, "hints", hints_text(&round.hints));
+    let frame_zoom = fx_stage(round, now).zoom;
     let out = service
         .text("guess.over", &args)
-        .card(guess_render(service, round, &aurorix_fx::reveal(FX_STEPS), true));
+        .card(guess_render(service, round, &aurorix_fx::reveal(FX_STEPS), frame_zoom, true));
     let out = crate::games_buttons::attach_over(out, Game::Guess, &round.title)
         .supersede(card_slot(Game::Guess));
     match service.catalog().song(&round.song_id) {
