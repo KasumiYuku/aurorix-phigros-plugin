@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::RwLock;
 
 use aurorix_plugin::aurorix_matcher::{
-    DifficultySpec, JudgeOptions, LevelSpec, QuerySpec, SongCard, SongIndex,
+    JudgeOptions, LevelSpec, QuerySpec, SongCard, SongIndex,
 };
 
 use crate::model::{Chapter, Chart, ConstChange, ExtraChart, Notes, Song};
@@ -377,7 +377,7 @@ impl Catalog {
 }
 
 fn spec() -> QuerySpec {
-    QuerySpec::new(DifficultySpec::default(), LevelSpec::new(1, 17))
+    QuerySpec::new(crate::model::difficulty_spec().clone(), LevelSpec::new(1, 17))
 }
 
 fn cards_of(songs: &[Song], overrides: &HashMap<String, Vec<String>>) -> Vec<SongCard> {

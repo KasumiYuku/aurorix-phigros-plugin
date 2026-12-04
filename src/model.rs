@@ -1,3 +1,7 @@
+use std::sync::LazyLock;
+
+use aurorix_plugin::aurorix_matcher::DifficultySpec;
+
 pub const CLEAR_SCORE: i32 = 700_000;
 pub const MAX_SCORE: i32 = 1_000_000;
 pub const MAX_CONSTANT: f64 = 18.0;
@@ -23,6 +27,42 @@ pub enum Difficulty {
     At = 3,
     Legacy = 4,
     Sp = 5,
+}
+
+pub const DIFFICULTY_TOKENS: [(&str, &str); 27] = [
+    ("ez", "ez"),
+    ("easy", "ez"),
+    ("简单", "ez"),
+    ("绿", "ez"),
+    ("绿谱", "ez"),
+    ("hd", "hd"),
+    ("hard", "hd"),
+    ("困难", "hd"),
+    ("蓝", "hd"),
+    ("蓝谱", "hd"),
+    ("in", "in"),
+    ("insane", "in"),
+    ("黄", "in"),
+    ("黄谱", "in"),
+    ("at", "at"),
+    ("another", "at"),
+    ("红", "at"),
+    ("红谱", "at"),
+    ("额外", "at"),
+    ("sp", "sp"),
+    ("特殊", "sp"),
+    ("愚人节", "sp"),
+    ("lg", "legacy"),
+    ("legacy", "legacy"),
+    ("ly", "legacy"),
+    ("旧", "legacy"),
+    ("旧谱", "legacy"),
+];
+
+pub fn difficulty_spec() -> &'static DifficultySpec {
+    static SPEC: LazyLock<DifficultySpec> =
+        LazyLock::new(|| DifficultySpec::from_pairs(DIFFICULTY_TOKENS));
+    &SPEC
 }
 
 impl Difficulty {
@@ -67,13 +107,14 @@ impl Difficulty {
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        match text.trim().to_lowercase().as_str() {
-            "ez" | "easy" | "简单" | "绿" | "绿谱" => Some(Difficulty::Ez),
-            "hd" | "hard" | "困难" | "蓝" | "蓝谱" => Some(Difficulty::Hd),
-            "in" | "insane" | "黄" | "黄谱" => Some(Difficulty::In),
-            "at" | "another" | "红" | "红谱" | "额外" => Some(Difficulty::At),
-            "sp" | "特殊" | "愚人节" => Some(Difficulty::Sp),
-            "lg" | "legacy" | "ly" | "旧" => Some(Difficulty::Legacy),
+        let lowered = text.trim().to_lowercase();
+        match difficulty_spec().canonical(&lowered)? {
+            "ez" => Some(Difficulty::Ez),
+            "hd" => Some(Difficulty::Hd),
+            "in" => Some(Difficulty::In),
+            "at" => Some(Difficulty::At),
+            "sp" => Some(Difficulty::Sp),
+            "legacy" => Some(Difficulty::Legacy),
             _ => None,
         }
     }
