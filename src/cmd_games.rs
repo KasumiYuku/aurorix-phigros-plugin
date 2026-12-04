@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use aurorix_core::FairDeck;
-use aurorix_fx::{compose, Phase, Recipe, Stage, STEPS as FX_STEPS};
+use aurorix_fx::{compose, Recipe, Stage, STEPS as FX_STEPS};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use aurorix_plugin::{CommandSpec, Invocation, Outgoing, PluginError, RenderCard};
@@ -714,12 +714,8 @@ pub fn fx_stage(round: &Round, now: i64) -> Stage {
     aurorix_fx::stage(round.seed as u64, current_step(round, now))
 }
 
-pub fn stage_label(stage: &Stage) -> &'static str {
-    match stage.phase {
-        Phase::Fog => "迷雾里只剩一点轮廓",
-        Phase::Break => "外壳正在裂开",
-        Phase::Detail => "细节浮出来了",
-    }
+pub fn stage_label(stage: &Stage) -> String {
+    format!("第 {}/{} 步 · {}", stage.step, FX_STEPS, stage.phase.label())
 }
 
 fn current_step(round: &Round, now: i64) -> usize {
@@ -2506,9 +2502,9 @@ mod tests {
         assert_eq!(FX_STEPS, 15);
         let seed = 0x1234_5678_u64;
         let opening = aurorix_fx::stage(seed, 1);
-        assert!(opening.zoom <= 0.30, "{}", opening.zoom);
-        assert!(opening.amount >= 0.75, "{}", opening.amount);
-        assert_eq!(opening.hero, 1.0);
+        assert!((0.36..=0.40).contains(&opening.zoom), "{}", opening.zoom);
+        assert!((0.45..=0.50).contains(&opening.amount), "{}", opening.amount);
+        assert!((0.75..=0.85).contains(&opening.hero), "{}", opening.hero);
         let closing = aurorix_fx::stage(seed, FX_STEPS);
         assert!(!closing.is_clean(), "末步不许送出完整原画");
         assert!((0.86..=0.92).contains(&closing.zoom), "{}", closing.zoom);
@@ -2516,10 +2512,7 @@ mod tests {
         assert_eq!(closing.accent, 0.0);
         assert!(closing.texture <= 0.10, "{}", closing.texture);
         assert!(aurorix_fx::reveal(FX_STEPS).is_clean());
-        assert_eq!(
-            stage_label(&aurorix_fx::stage(seed, 1)),
-            "迷雾里只剩一点轮廓"
-        );
+        assert_eq!(stage_label(&aurorix_fx::stage(seed, 1)), "第 1/15 步 · 初始");
         let round = Round {
             game: Game::Guess,
             seed: seed as i64,
@@ -2527,7 +2520,10 @@ mod tests {
         };
         assert_eq!(current_step(&round, round.start_at), 1);
         assert_eq!(current_step(&round, round.start_at + GUESS_STEP_INTERVAL * 40), FX_STEPS + 1);
-        assert_eq!(fx_stage(&round, round.start_at).phase, Phase::Fog);
+        assert_eq!(
+            fx_stage(&round, round.start_at).phase,
+            aurorix_fx::Phase::Start
+        );
     }
 
     #[test]
