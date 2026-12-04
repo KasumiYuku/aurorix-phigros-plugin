@@ -37,6 +37,7 @@ fn request(recipe: &Recipe, stage: Stage, r#final: bool) -> GuessRequest {
         song_id: String::from(SONG),
         recipe: recipe.clone(),
         stage,
+        frame_zoom: if r#final { stage.zoom } else { 0.0 },
         seed: SEED,
         code: String::from("SIG-1A2B"),
         r#final,
