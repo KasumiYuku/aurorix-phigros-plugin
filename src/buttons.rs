@@ -747,7 +747,9 @@ pub async fn render(service: &Arc<PhigrosService>, user: &str, page: Page) -> Ou
             crate::cmd_query::chapter_detail_out(service, user, &name).await
         }
         Page::Song { title } => crate::cmd_song::song_out(service, user, &title).await,
-        Page::Rand { raw, .. } => crate::cmd_song::random_out(service, user, &raw).await,
+        Page::Rand { raw, .. } => {
+            crate::cmd_song::random_out(service, user, &raw, &format!("u:{user}")).await
+        }
         Page::Board { size } => crate::cmd_score::board_out(service, user, size).await,
         Page::Challenge { raw } => crate::cmd_score::challenge_out(service, user, &raw).await,
         Page::BindOk => crate::cmd_account::me_out(service, user).await,

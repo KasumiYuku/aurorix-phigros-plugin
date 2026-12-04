@@ -256,8 +256,7 @@ enum LetterEnd {
 }
 
 fn deck() -> &'static FairDeck {
-    static DECK: OnceLock<FairDeck> = OnceLock::new();
-    DECK.get_or_init(FairDeck::new)
+    crate::deck()
 }
 
 fn tag_of(id: &str) -> u64 {

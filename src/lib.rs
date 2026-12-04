@@ -39,6 +39,11 @@ pub fn assets_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(ASSETS_DIR)
 }
 
+pub fn deck() -> &'static aurorix_core::FairDeck {
+    static DECK: std::sync::OnceLock<aurorix_core::FairDeck> = std::sync::OnceLock::new();
+    DECK.get_or_init(aurorix_core::FairDeck::new)
+}
+
 pub fn assets() -> PluginAssets {
     assets_in(assets_root())
 }

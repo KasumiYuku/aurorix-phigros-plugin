@@ -108,7 +108,8 @@ async fn run_rand(
     service: Arc<PhigrosService>,
     inv: Invocation,
 ) -> Result<Option<Outgoing>, PluginError> {
-    let out = random_out(&service, &inv.user, inv.text.trim()).await;
+    let conv = crate::cmd_games::invocation_key(&inv);
+    let out = random_out(&service, &inv.user, inv.text.trim(), &conv).await;
     commands::ok(commands::with_at(out, &inv))
 }
 
@@ -930,7 +931,7 @@ async fn rand_player(service: &Arc<PhigrosService>, user: &str) -> cards::player
     service.player(&binding, profile.as_ref())
 }
 
-pub async fn random_out(service: &Arc<PhigrosService>, user: &str, raw: &str) -> Outgoing {
+pub async fn random_out(service: &Arc<PhigrosService>, user: &str, raw: &str, conv: &str) -> Outgoing {
     let Some((filter, levels)) = parse_rand(raw) else {
         return PhigrosService::notice(RAND_USAGE);
     };
@@ -956,17 +957,23 @@ pub async fn random_out(service: &Arc<PhigrosService>, user: &str, raw: &str) ->
     if pool.is_empty() {
         return PhigrosService::notice(RAND_EMPTY);
     }
-    let pick = rand_index(pool.len());
+    let tags: Vec<u64> = pool
+        .iter()
+        .map(|(song, difficulty)| aurorix_core::deck_tag(&format!("{}|{}", song.id, difficulty.name())))
+        .collect();
+    let session = format!("{conv}|rand|{}", deck_filter(raw));
+    let pick = crate::deck().draw(&session, &tags).unwrap_or(0);
     let (song, difficulty) = pool[pick];
     rand_card(service, song, difficulty, raw, user).await
 }
 
-fn rand_index(len: usize) -> usize {
-    use rand::Rng;
-    if len <= 1 {
-        return 0;
+fn deck_filter(raw: &str) -> String {
+    let text = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        String::from("*")
+    } else {
+        text.to_lowercase()
     }
-    rand::thread_rng().gen_range(0..len)
 }
 
 pub async fn play_out(service: &Arc<PhigrosService>, raw: &str) -> Outgoing {
@@ -1165,5 +1172,19 @@ mod tests {
         assert!(variant_line("Alpha").contains("《Alpha》"));
         assert_eq!(variant_line("  "), String::new());
         assert_eq!(history_block(&item), String::new());
+    }
+
+    #[test]
+    fn rand_sessions_separate_games_and_filters() {
+        assert_eq!(deck_filter(""), "*");
+        assert_eq!(deck_filter("   "), "*");
+        assert_eq!(deck_filter("  15  IN  "), "15 in");
+        assert_eq!(deck_filter("15   IN"), deck_filter("15 in"));
+        let conv = "g:123";
+        let guess = format!("{conv}|rand|{}", deck_filter("15"));
+        let other = format!("{conv}|rand|{}", deck_filter("16"));
+        assert_ne!(guess, other);
+        assert_ne!(format!("{conv}:guess"), format!("{conv}:clip"));
+        assert_ne!(format!("{conv}:clip"), format!("{conv}:letter"));
     }
 }
