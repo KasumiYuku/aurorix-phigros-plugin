@@ -11,6 +11,7 @@ use crate::cards::settlement::{
 };
 use crate::cards::{b30, score as score_card, songinfo, songselect};
 use crate::commands::{self, ok};
+use crate::domain::catalog::SongLookup;
 use crate::domain::span::{parse_span, Span};
 use crate::domain::{overview, query, rks};
 use crate::model::{
@@ -19,8 +20,6 @@ use crate::model::{
 };
 use crate::repo::ScoreEvent;
 use crate::service::{put, PhigrosService};
-
-const PICK_LIMIT: usize = 10;
 
 const MAX_NOTES: i32 = 2500;
 
@@ -733,20 +732,14 @@ fn resolve_song<'a>(
     suffix: &str,
 ) -> Resolved<'a> {
     let catalog = service.catalog();
-    if let Some(song) = catalog.resolve(text) {
-        return Resolved::Song(song);
-    }
-    let hits: Vec<&Song> = catalog
-        .search(text, PICK_LIMIT)
-        .into_iter()
-        .map(|(song, _)| song)
-        .collect();
-    match hits.len() {
-        0 => Resolved::Missing(PhigrosService::notice(format!(
+    match catalog.lookup(text) {
+        SongLookup::Found(song) => Resolved::Song(song),
+        SongLookup::Candidates { songs, total, .. } => {
+            Resolved::Basket(basket(service, text, prefix, suffix, &songs, total))
+        }
+        SongLookup::Missing => Resolved::Missing(PhigrosService::notice(format!(
             "没有找到《{text}》，可用 /p search {text} 试试"
         ))),
-        1 => Resolved::Song(hits[0]),
-        total => Resolved::Basket(basket(service, text, prefix, suffix, &hits, total)),
     }
 }
 

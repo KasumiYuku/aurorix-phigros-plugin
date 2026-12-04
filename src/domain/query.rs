@@ -1,6 +1,6 @@
 use crate::model::{Difficulty, Grade, PlayRecord, Song};
 
-use super::catalog::Catalog;
+use super::catalog::{Catalog, SongLookup};
 use super::span::{fold_symbols, parse_constant, parse_span, Span};
 
 pub const PICK_ROWS: usize = 10;
@@ -712,7 +712,9 @@ pub fn percent_encode(text: &str) -> String {
 }
 
 pub fn fill_command(prefix: &str, suffix: &str, catalog: &Catalog, song: &Song) -> String {
-    let unique = |key: &str| catalog.resolve(key).map(|found| found.id == song.id) == Some(true);
+    let unique = |key: &str| {
+        matches!(catalog.lookup(key), SongLookup::Found(found) if found.id == song.id)
+    };
     let mut key = song.title.as_str();
     if !unique(key) {
         if let Some(alias) = song

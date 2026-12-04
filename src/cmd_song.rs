@@ -7,7 +7,8 @@ use aurorix_template::{Arg, Args};
 use crate::cards;
 use crate::cmd_query::constant_text;
 use crate::commands;
-use crate::domain::catalog::{self, Catalog, SCORE_PREFIX};
+use aurorix_plugin::aurorix_matcher::fold_key;
+use crate::domain::catalog::{Catalog, SongLookup};
 use crate::domain::overview;
 use crate::domain::query;
 use crate::domain::span::{self, Span};
@@ -127,33 +128,8 @@ async fn run_ill(
     commands::ok(commands::with_at(out, &inv))
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub enum SongMatch<'a> {
-    Found(&'a Song),
-    Candidates(Vec<&'a Song>, usize),
-    Missing,
-}
-
-pub fn resolve_song<'a>(catalog: &'a Catalog, text: &str) -> SongMatch<'a> {
-    let hits = catalog.search(text, SEARCH_SCAN);
-    if hits.is_empty() {
-        return SongMatch::Missing;
-    }
-    let strong: Vec<&Song> = hits
-        .iter()
-        .filter(|(_, score)| *score >= SCORE_PREFIX)
-        .map(|(song, _)| *song)
-        .collect();
-    if strong.len() == 1 {
-        return SongMatch::Found(strong[0]);
-    }
-    let total = hits.len();
-    let rows: Vec<&Song> = hits
-        .into_iter()
-        .map(|(song, _)| song)
-        .take(query::PICK_ROWS)
-        .collect();
-    SongMatch::Candidates(rows, total)
+pub fn resolve_song<'a>(catalog: &'a Catalog, text: &str) -> SongLookup<'a> {
+    catalog.lookup(text)
 }
 
 pub fn healthy_chart(song: &Song, difficulty: Difficulty) -> Option<&Chart> {
@@ -514,11 +490,11 @@ pub async fn song_out(service: &Arc<PhigrosService>, user: &str, raw: &str) -> O
     };
     let catalog = service.catalog();
     let song = match resolve_song(catalog, &query.text) {
-        SongMatch::Found(song) => song,
-        SongMatch::Candidates(songs, total) => {
+        SongLookup::Found(song) => song,
+        SongLookup::Candidates { songs, total, .. } => {
             return service.pick(raw, crate::service::SONG_PREFIX, &songs, total)
         }
-        SongMatch::Missing => return PhigrosService::fail(PICK_MISSING),
+        SongLookup::Missing => return PhigrosService::fail(PICK_MISSING),
     };
     let mut request = song_request(catalog, song);
     request.ranking = song_ranking(service, song, query.difficulty, user).await;
@@ -577,11 +553,11 @@ pub async fn alias_out(service: &Arc<PhigrosService>, _user: &str, raw: &str) ->
     };
     let catalog = service.catalog();
     let song = match resolve_song(catalog, &query.text) {
-        SongMatch::Found(song) => song,
-        SongMatch::Candidates(songs, total) => {
+        SongLookup::Found(song) => song,
+        SongLookup::Candidates { songs, total, .. } => {
             return service.pick(raw, ALIAS_PREFIX, &songs, total)
         }
-        SongMatch::Missing => return PhigrosService::fail(PICK_MISSING),
+        SongLookup::Missing => return PhigrosService::fail(PICK_MISSING),
     };
     let aliases = aliases_of(service, song).await;
     let mut args = Args::new();
@@ -619,7 +595,7 @@ fn title_hits(song: &Song, needle: &str) -> bool {
     if needle.is_empty() {
         return true;
     }
-    let probe = catalog::normalize_title(needle);
+    let probe = fold_key(needle);
     if probe.is_empty() {
         return true;
     }
@@ -627,7 +603,7 @@ fn title_hits(song: &Song, needle: &str) -> bool {
     names.extend(song.aliases.iter().map(|alias| alias.as_str()));
     names
         .iter()
-        .any(|name| catalog::normalize_title(name).contains(&probe))
+        .any(|name| fold_key(name).contains(&probe))
 }
 
 pub async fn search_out(service: &Arc<PhigrosService>, raw: &str) -> Outgoing {
@@ -999,11 +975,11 @@ pub async fn play_out(service: &Arc<PhigrosService>, raw: &str) -> Outgoing {
     };
     let catalog = service.catalog();
     let song = match resolve_song(catalog, &query.text) {
-        SongMatch::Found(song) => song,
-        SongMatch::Candidates(songs, total) => {
+        SongLookup::Found(song) => song,
+        SongLookup::Candidates { songs, total, .. } => {
             return service.pick(raw, PLAY_PREFIX, &songs, total)
         }
-        SongMatch::Missing => return PhigrosService::fail(PICK_MISSING),
+        SongLookup::Missing => return PhigrosService::fail(PICK_MISSING),
     };
     if song.audio_url.trim().is_empty() {
         return PhigrosService::notice(NO_AUDIO);
@@ -1025,11 +1001,11 @@ pub async fn ill_out(service: &Arc<PhigrosService>, raw: &str) -> Outgoing {
     };
     let catalog = service.catalog();
     let song = match resolve_song(catalog, &query.text) {
-        SongMatch::Found(song) => song,
-        SongMatch::Candidates(songs, total) => {
+        SongLookup::Found(song) => song,
+        SongLookup::Candidates { songs, total, .. } => {
             return service.pick(raw, ILL_PREFIX, &songs, total)
         }
-        SongMatch::Missing => return PhigrosService::fail(PICK_MISSING),
+        SongLookup::Missing => return PhigrosService::fail(PICK_MISSING),
     };
     if let Some(level) = query.difficulty {
         if song.chart(level).is_none() {

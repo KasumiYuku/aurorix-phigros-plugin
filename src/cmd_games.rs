@@ -7,7 +7,8 @@ use aurorix_template::Args;
 
 use crate::cards::guess::{self, GuessRequest};
 use crate::commands;
-use crate::domain::catalog::{name_hits, normalize_title, Catalog, SCORE_NEAR};
+use aurorix_plugin::aurorix_matcher::fold_key;
+use crate::domain::catalog::{Catalog, SongLookup};
 use crate::domain::letters;
 use crate::domain::span::{parse_constant, Span};
 use crate::model::{Difficulty, Song};
@@ -56,6 +57,7 @@ pub const LETTER_DRAW_ROUNDS: usize = 12;
 pub const GUESS_DRAW_ATTEMPTS: usize = 4;
 
 pub const MATCH_CANDIDATES: usize = 5;
+pub const GUESS_FLOOR: f32 = 0.62;
 
 pub const VIDEO_RATE_LIMIT: usize = 2;
 
@@ -946,11 +948,11 @@ fn judge_guess(service: &Arc<PhigrosService>, key: &str, text: &str) -> Outgoing
     notice(Game::Guess, judge_notice(service.catalog(), text))
 }
 
-fn top_matches<'a>(hits: &[(&'a Song, i32)]) -> Vec<&'a Song> {
+fn top_matches<'a>(hits: &[(&'a Song, f32)]) -> Vec<&'a Song> {
     let Some(best) = hits.first().map(|hit| hit.1) else {
         return Vec::new();
     };
-    if best < SCORE_NEAR {
+    if best < GUESS_FLOOR {
         return Vec::new();
     }
     hits.iter()
@@ -964,23 +966,14 @@ fn best_matches<'a>(catalog: &'a Catalog, text: &str) -> Vec<&'a Song> {
 }
 
 fn matches_song(catalog: &Catalog, text: &str, song_id: &str) -> bool {
-    if best_matches(catalog, text)
-        .iter()
-        .any(|song| song.id == song_id)
-    {
-        return true;
-    }
-    match catalog.song(song_id) {
-        Some(song) => name_hits(text, song),
-        None => false,
-    }
+    catalog.judge(text, song_id)
 }
 
 fn judge_notice(catalog: &Catalog, text: &str) -> String {
-    if catalog.resolve(text).is_some() || !catalog.search(text, 1).is_empty() {
-        return String::from("不是这首，再想想");
+    if catalog.search(text, 1).is_empty() {
+        return format!("曲库里没有「{text}」这个名字，可以发 /p search 找找看");
     }
-    format!("曲库里没有「{text}」这个名字，可以发 /p search 找找看")
+    String::from("不是这首，再想想")
 }
 
 fn over_guess(service: &Arc<PhigrosService>, round: &Round, head: &str) -> Outgoing {
@@ -1711,7 +1704,7 @@ fn title_verdict(service: &PhigrosService, round: &mut Round, query: &str) -> Op
             round.boards.iter().position(|board| {
                 matches
                     .iter()
-                    .any(|song| normalize_title(&board.title) == normalize_title(&song.title))
+                    .any(|song| fold_key(&board.title) == fold_key(&song.title))
             })
         })
         .map(|index| index as i64)
@@ -2476,7 +2469,7 @@ pub fn video_plan(query: &VideoQuery, duration: f64) -> Result<(f64, f64, bool),
 
 fn video_song<'a>(service: &'a PhigrosService, text: &str) -> Result<&'a Song, String> {
     let catalog = service.catalog();
-    if let Some(song) = catalog.resolve(text) {
+    if let SongLookup::Found(song) = catalog.lookup(text) {
         return Ok(song);
     }
     let hits = catalog.search(text, 3);
@@ -2830,16 +2823,16 @@ mod tests {
             ..Song::default()
         };
         let hits = vec![
-            (&first, SCORE_NEAR + 100),
-            (&second, SCORE_NEAR + 100),
-            (&other, SCORE_NEAR - 9),
+            (&first, GUESS_FLOOR + 0.1),
+            (&second, GUESS_FLOOR + 0.1),
+            (&other, GUESS_FLOOR - 0.01),
         ];
         let ids: Vec<&str> = top_matches(&hits)
             .iter()
             .map(|song| song.id.as_str())
             .collect();
         assert_eq!(ids, vec!["s1", "s2"]);
-        assert!(top_matches(&[(&other, SCORE_NEAR - 1)]).is_empty());
+        assert!(top_matches(&[(&other, GUESS_FLOOR - 0.01)]).is_empty());
     }
 
     #[test]

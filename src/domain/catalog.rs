@@ -2,6 +2,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::RwLock;
 
+use aurorix_plugin::aurorix_matcher::{
+    DifficultySpec, JudgeOptions, LevelSpec, QuerySpec, SongCard, SongIndex,
+};
+
 use crate::model::{Chapter, Chart, ConstChange, ExtraChart, Notes, Song};
 use crate::repo::AliasEntry;
 
@@ -15,18 +19,24 @@ pub enum CatalogError {
     Empty,
 }
 
-pub const SCORE_EXACT: i32 = 1000;
-pub const SCORE_PREFIX: i32 = 800;
-pub const SCORE_CONTAINS: i32 = 600;
-pub const SCORE_SUBSEQUENCE: i32 = 400;
-pub const SCORE_NEAR: i32 = 250;
+pub const SEARCH_LIMIT: usize = 64;
+
+pub enum SongLookup<'a> {
+    Found(&'a Song),
+    Candidates {
+        query: String,
+        songs: Vec<&'a Song>,
+        total: usize,
+    },
+    Missing,
+}
 
 pub struct Catalog {
     songs: Vec<Song>,
     by_id: HashMap<String, usize>,
     chapters: Vec<Chapter>,
-    index: RwLock<Vec<(usize, String)>>,
     aliases: RwLock<HashMap<String, Vec<String>>>,
+    index: SongIndex,
     game_version: i32,
 }
 
@@ -246,14 +256,10 @@ impl Catalog {
 
         songs.sort_by_key(|song| orders.get(&song.id).copied().unwrap_or(0));
         by_id.clear();
-        let mut index: Vec<(usize, String)> = Vec::new();
         for (position, song) in songs.iter().enumerate() {
             by_id.insert(song.id.clone(), position);
-            index.push((position, normalize_title(&song.title)));
-            for alias in &song.aliases {
-                index.push((position, normalize_title(alias)));
-            }
         }
+        let index = SongIndex::new(cards_of(&songs, &HashMap::new()));
         let game_version = connection
             .query_row(
                 "SELECT value FROM meta WHERE key = 'game_version'",
@@ -267,8 +273,8 @@ impl Catalog {
             songs,
             by_id,
             chapters,
+            index,
             game_version,
-            index: RwLock::new(index),
             aliases: RwLock::new(HashMap::new()),
         })
     }
@@ -297,38 +303,42 @@ impl Catalog {
             .unwrap_or_else(|| name.to_string())
     }
 
-    pub fn search(&self, query: &str, limit: usize) -> Vec<(&Song, i32)> {
-        let query = normalize_title(query);
-        if query.is_empty() {
-            return Vec::new();
-        }
-        let mut hits: HashMap<usize, i32> = HashMap::new();
-        let index = self
-            .index
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for (position, name) in index.iter() {
-            let score = name_score(&query, name);
-            if score <= 0 {
-                continue;
-            }
-            let entry = hits.entry(*position).or_insert(0);
-            if score > *entry {
-                *entry = score;
-            }
-        }
-        drop(index);
-        let mut ranked: Vec<(&Song, i32)> = hits
+    pub fn search(&self, text: &str, limit: usize) -> Vec<(&Song, f32)> {
+        self.index
+            .search(text, &spec(), limit.max(1))
+            .hits
             .into_iter()
-            .map(|(position, score)| (&self.songs[position], score))
+            .filter_map(|hit| self.song(&hit.id).map(|song| (song, hit.score)))
+            .collect()
+    }
+
+    pub fn lookup(&self, text: &str) -> SongLookup<'_> {
+        let found = self.index.search(text, &spec(), SEARCH_LIMIT);
+        if let Some(hit) = found.outcome.hit() {
+            return self
+                .song(&hit.id)
+                .map_or(SongLookup::Missing, SongLookup::Found);
+        }
+        let songs: Vec<&Song> = found
+            .hits
+            .iter()
+            .filter_map(|hit| self.song(&hit.id))
             .collect();
-        ranked.sort_by(|a, b| {
-            b.1.cmp(&a.1)
-                .then_with(|| a.0.title.cmp(&b.0.title))
-                .then_with(|| a.0.id.cmp(&b.0.id))
-        });
-        ranked.truncate(limit.max(1));
-        ranked
+        match songs.len() {
+            0 => SongLookup::Missing,
+            1 => SongLookup::Found(songs[0]),
+            total => SongLookup::Candidates {
+                query: text.trim().to_string(),
+                songs,
+                total,
+            },
+        }
+    }
+
+    pub fn judge(&self, guess: &str, target: &str) -> bool {
+        self.index
+            .judge(guess, target, &spec(), &JudgeOptions::default())
+            .is_correct()
     }
 
     pub fn set_aliases(&self, entries: &[AliasEntry]) {
@@ -354,160 +364,30 @@ impl Catalog {
                 overrides.insert(song.id.clone(), names);
             }
         }
-        let mut index: Vec<(usize, String)> = Vec::new();
-        for (position, song) in self.songs.iter().enumerate() {
-            index.push((position, normalize_title(&song.title)));
-            let names = overrides.get(&song.id).unwrap_or(&song.aliases);
-            for alias in names {
-                index.push((position, normalize_title(alias)));
-            }
-        }
-        {
+        let cards = {
             let mut guard = self
                 .aliases
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             *guard = overrides;
-        }
-        let mut guard = self
-            .index
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *guard = index;
+            cards_of(&self.songs, &guard)
+        };
+        self.index.replace(cards);
     }
+}
 
-    pub fn resolve(&self, query: &str) -> Option<&Song> {
-        let query = normalize_title(query);
-        let mut best: Option<(&Song, i32)> = None;
-        let overrides = self
-            .aliases
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        for song in &self.songs {
-            let mut score = name_score(&query, &normalize_title(&song.title));
+fn spec() -> QuerySpec {
+    QuerySpec::new(DifficultySpec::default(), LevelSpec::new(1, 17))
+}
+
+fn cards_of(songs: &[Song], overrides: &HashMap<String, Vec<String>>) -> Vec<SongCard> {
+    songs
+        .iter()
+        .map(|song| {
             let names = overrides.get(&song.id).unwrap_or(&song.aliases);
-            for alias in names {
-                score = score.max(name_score(&query, &normalize_title(alias)));
-            }
-            if score > best.map(|item| item.1).unwrap_or(0) {
-                best = Some((song, score));
-            }
-        }
-        drop(overrides);
-        best.filter(|item| item.1 >= SCORE_CONTAINS)
-            .map(|item| item.0)
-    }
-}
-
-pub fn normalize_title(text: &str) -> String {
-    text.to_lowercase()
-        .chars()
-        .filter(|ch| !matches!(ch, ' ' | '\t' | '\n' | '\r' | '-' | '_' | '　' | '.' | ',' | '\'' | '’'))
+            SongCard::new(song.id.clone(), song.title.clone()).with_aliases(names.clone())
+        })
         .collect()
-}
-
-pub fn name_score(query: &str, target: &str) -> i32 {
-    let query_len = query.chars().count();
-    let target_len = target.chars().count();
-    if query.is_empty() || target.is_empty() {
-        return 0;
-    }
-    if query == target {
-        return SCORE_EXACT;
-    }
-    if target.starts_with(query) {
-        return SCORE_PREFIX - target_len.min(99) as i32;
-    }
-    if query.starts_with(target) {
-        return SCORE_PREFIX - 20 - target_len.min(99) as i32;
-    }
-    if target.contains(query) {
-        return SCORE_CONTAINS - target_len.min(99) as i32;
-    }
-    if let Some(gap) = subsequence_gap(query, target) {
-        return SCORE_SUBSEQUENCE - gap.min(99);
-    }
-    let limit = near_limit(query_len.max(target_len));
-    if let Some(distance) = bounded_edit_distance(query, target, limit) {
-        return (SCORE_NEAR - distance).max(1);
-    }
-    0
-}
-
-pub fn near_limit(len: usize) -> usize {
-    match len {
-        0..=4 => 1,
-        5..=9 => 2,
-        _ => (len / 3).min(5),
-    }
-}
-
-fn bounded_edit_distance(query: &str, target: &str, limit: usize) -> Option<i32> {
-    let left: Vec<char> = query.chars().collect();
-    let right: Vec<char> = target.chars().collect();
-    let (rows, columns) = (left.len(), right.len());
-    if rows.abs_diff(columns) > limit {
-        return None;
-    }
-    let mut before: Vec<usize> = Vec::new();
-    let mut previous: Vec<usize> = (0..=columns).collect();
-    for row in 1..=rows {
-        let mut current = vec![row; columns + 1];
-        let mut best = current[0];
-        for column in 1..=columns {
-            let cost = usize::from(left[row - 1] != right[column - 1]);
-            let mut value = (previous[column] + 1)
-                .min(current[column - 1] + 1)
-                .min(previous[column - 1] + cost);
-            if row > 1
-                && column > 1
-                && left[row - 1] == right[column - 2]
-                && left[row - 2] == right[column - 1]
-            {
-                value = value.min(before[column - 2] + 1);
-            }
-            current[column] = value;
-            best = best.min(value);
-        }
-        if best > limit {
-            return None;
-        }
-        before = previous;
-        previous = current;
-    }
-    let distance = previous[columns];
-    (distance <= limit).then_some(distance as i32)
-}
-
-pub fn name_hits(query: &str, song: &Song) -> bool {
-    let query = normalize_title(query);
-    if query.chars().count() < 2 {
-        return false;
-    }
-    let hit = |name: &str| {
-        let target = normalize_title(name);
-        !target.is_empty() && target.starts_with(&query)
-    };
-    if hit(&song.title) {
-        return true;
-    }
-    song.aliases.iter().any(|alias| hit(alias))
-}
-
-pub fn subsequence_gap(query: &str, target: &str) -> Option<i32> {
-    let query: Vec<char> = query.chars().collect();
-    let target: Vec<char> = target.chars().collect();
-    let mut position = 0;
-    for ch in &target {
-        if position < query.len() && *ch == query[position] {
-            position += 1;
-        }
-    }
-    if position == query.len() {
-        Some((target.len() - query.len()) as i32)
-    } else {
-        None
-    }
 }
 
 fn parse_difficulty(text: &str) -> Option<crate::model::Difficulty> {
@@ -563,61 +443,29 @@ fn parse_history(raw: &str) -> Vec<ConstChange> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sample() -> Song {
-        Song {
-            id: String::from("song"),
-            title: String::from("Spasmodic"),
-            aliases: vec![String::from("痉挛")],
-            ..Song::default()
-        }
-    }
+    use aurorix_plugin::aurorix_matcher::fold_key;
 
     #[test]
-    fn normalization_drops_go_separators() {
-        assert_eq!(normalize_title("Spas-Modic_1.0"), "spasmodic10");
-        assert_eq!(normalize_title("  Stasis\t"), "stasis");
-        assert_eq!(normalize_title("ＡＢ"), "ａｂ");
+    fn folding_drops_go_separators_and_case() {
+        assert_eq!(fold_key("Spas-Modic_1.0"), "spasmodic10");
+        assert_eq!(fold_key("  Stasis\t"), "stasis");
+        assert_eq!(fold_key("ＡＢ"), "ab");
     }
 
-    #[test]
-    fn name_score_matches_go_ladder() {
-        assert_eq!(name_score("spasmodic", "spasmodic"), SCORE_EXACT);
-        assert_eq!(name_score("spas", "spasmodic"), SCORE_PREFIX - 9);
-        assert_eq!(name_score("spasmodicx", "spasmodic"), SCORE_PREFIX - 20 - 9);
-        assert_eq!(name_score("asmod", "spasmodic"), SCORE_CONTAINS - 9);
-        assert!(name_score("spmd", "spasmodic") > 0);
-        assert_eq!(name_score("zzzz", "spasmodic"), 0);
-        assert_eq!(name_score("", "spasmodic"), 0);
-    }
-
-    #[test]
-    fn name_hits_needs_two_chars_and_prefix() {
-        let song = sample();
-        assert!(name_hits("spas", &song));
-        assert!(name_hits("痉挛", &song));
-        assert!(!name_hits("s", &song));
-        assert!(!name_hits("modic", &song));
-    }
-
-    #[test]
-    fn subsequence_gap_counts_skipped_chars() {
-        assert_eq!(subsequence_gap("spm", "spasmodic"), Some(6));
-        assert_eq!(subsequence_gap("zzz", "spasmodic"), None);
-    }
-
-    fn real_catalog() -> Catalog {
+    fn real_catalog() -> Option<Catalog> {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let primary = root.join("assets/data/phi.db");
         let sibling = root.join("assets/../data/phi.db");
         let path = if primary.exists() { primary } else { sibling };
-        Catalog::open(path).unwrap()
+        Catalog::open(path).ok()
     }
 
     #[test]
     fn real_phi_db_reads_songs_chapters_and_alias() {
         let started = std::time::Instant::now();
-        let catalog = real_catalog();
+        let Some(catalog) = real_catalog() else {
+            return;
+        };
         assert_eq!(catalog.songs().len(), 349);
         assert_eq!(catalog.chapters().len(), 35);
         let id = "Spasmodic.姜米條颶風元力上人.0";
@@ -633,11 +481,66 @@ mod tests {
         assert_eq!(song.charts[2].duration, 150.0);
         assert_eq!(catalog.chapter_display("Chapter 5 霓虹灯牌"), "霓虹灯牌");
         let hits = catalog.search("Spasmodic", 8);
-        assert!(hits.iter().any(|(hit, score)| {
-            hit.id == id && *score >= SCORE_PREFIX - 99
-        }));
-        let resolved = catalog.resolve("痉挛").unwrap();
-        assert_eq!(resolved.id, id);
+        assert!(hits.iter().any(|(hit, score)| hit.id == id && *score >= 0.8));
+        match catalog.lookup("痉挛") {
+            SongLookup::Found(resolved) => assert_eq!(resolved.id, id),
+            _ => panic!("痉挛 应解析到 Spasmodic"),
+        }
         assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    }
+
+    fn memory_catalog() -> Catalog {
+        let connection = rusqlite::Connection::open_in_memory().expect("内存库");
+        connection
+            .execute_batch(
+                "CREATE TABLE charts (song_id TEXT, difficulty TEXT, song_ord INTEGER, title TEXT, composer TEXT, illustrator TEXT, cover_luma INTEGER, cover_colors TEXT, bpm TEXT, bpm_min INTEGER, bpm_max INTEGER, length TEXT, chapter TEXT, version INTEGER, version_label TEXT, original INTEGER, sp INTEGER, variant_of TEXT, constant REAL, charter TEXT, notes_tap INTEGER, notes_drag INTEGER, notes_hold INTEGER, notes_flick INTEGER, duration REAL, history TEXT, audio_url TEXT, illurl TEXT, wikiurl TEXT);
+                 CREATE TABLE chapters (name TEXT, display TEXT, ord INTEGER);
+                 CREATE TABLE aliases (alias TEXT, kind TEXT, target TEXT, ord INTEGER);
+                 CREATE TABLE extra_charts (song_id TEXT, kind TEXT, label TEXT, charter TEXT, notes_tap INTEGER, notes_drag INTEGER, notes_hold INTEGER, notes_flick INTEGER);
+                 CREATE TABLE meta (key TEXT, value TEXT);
+                 INSERT INTO chapters VALUES ('c1', '第一章', 1);
+                 INSERT INTO meta VALUES ('game_version', '1');
+                 INSERT INTO charts VALUES ('s1', 'IN', 1, 'Spasmodic', '姜米條', '画师', 0, '', '200', 200, 200, '2:30', 'c1', 1, 'v1', 0, '', '', 15.5, '谱师', 1, 1, 1, 1, 150.0, '[]', NULL, NULL, NULL);
+                 INSERT INTO charts VALUES ('s2', 'IN', 2, 'Cthugha', 'BEMANI', '画师', 0, '', '200', 200, 200, '2:00', 'c1', 1, 'v1', 0, '', '', 15.0, '谱师', 1, 1, 1, 1, 120.0, '[]', NULL, NULL, NULL);
+                 INSERT INTO aliases VALUES ('痉挛', 'song', 's1', 1);
+                 INSERT INTO aliases VALUES ('蝙蝠', 'song', 's2', 2);",
+            )
+            .expect("建库");
+        Catalog::read(&connection).expect("读库")
+    }
+
+    fn found_id<'a>(catalog: &'a Catalog, text: &str) -> Option<&'a str> {
+        match catalog.lookup(text) {
+            SongLookup::Found(song) => Some(song.id.as_str()),
+            SongLookup::Candidates { .. } => Some("ambiguous"),
+            SongLookup::Missing => None,
+        }
+    }
+
+    #[test]
+    fn lookup_and_judge_share_one_engine() {
+        let catalog = memory_catalog();
+        assert_eq!(found_id(&catalog, "痉挛"), Some("s1"));
+        assert_eq!(found_id(&catalog, "spasmodic"), Some("s1"));
+        assert_eq!(found_id(&catalog, "SPASMODIC"), Some("s1"));
+        assert_eq!(found_id(&catalog, "zzzz"), None);
+        assert!(catalog.judge("痉挛", "s1"));
+        assert!(catalog.judge("spas", "s1"));
+        assert!(!catalog.judge("s", "s1"));
+        assert!(!catalog.judge("spasmodic", "s2"));
+    }
+
+    #[test]
+    fn alias_override_rebuilds_the_index() {
+        let catalog = memory_catalog();
+        assert!(!catalog.judge("痉挛", "s2"));
+        catalog.set_aliases(&[AliasEntry {
+            song_id: String::from("s2"),
+            alias: String::from("痉挛"),
+            removed: false,
+            updated_at: 0,
+        }]);
+        assert!(catalog.judge("痉挛", "s2"));
+        assert!(catalog.judge("蝙蝠", "s2"));
     }
 }

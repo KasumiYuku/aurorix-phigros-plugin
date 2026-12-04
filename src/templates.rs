@@ -1,6 +1,6 @@
 use aurorix_template::{Registry, TemplateKind};
 
-pub const MARKDOWN: [(&str, &str); 66] = [
+pub const MARKDOWN: [(&str, &str); 65] = [
     ("account.bind.ok", include_str!("../templates/markdown/account/account.bind.ok.md")),
     ("account.bind.ok.image", include_str!("../templates/markdown/account/account.bind.ok.image.md")),
     ("account.clean.confirm", include_str!("../templates/markdown/account/account.clean.confirm.md")),
@@ -41,7 +41,6 @@ pub const MARKDOWN: [(&str, &str); 66] = [
     ("letter.start", include_str!("../templates/markdown/letter/letter.start.md")),
     ("letter.step", include_str!("../templates/markdown/letter/letter.step.md")),
     ("notice", include_str!("../templates/markdown/shared/notice.md")),
-    ("pick", include_str!("../templates/markdown/shared/pick.md")),
     ("query.list", include_str!("../templates/markdown/query/query.list.md")),
     ("query.push", include_str!("../templates/markdown/query/query.push.md")),
     ("query.stats", include_str!("../templates/markdown/query/query.stats.md")),
