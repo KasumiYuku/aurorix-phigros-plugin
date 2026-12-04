@@ -472,16 +472,26 @@ impl PhigrosService {
         Ok(())
     }
 
+    pub const NO_FOOTER_PREFIXES: [&str; 4] = ["account.", "guess.", "clip.", "letter."];
+
     pub fn fill(&self, id: &str, args: &Args) -> String {
         aurorix_template::fill_for(crate::PLUGIN_ID, id, args).unwrap_or_default()
     }
 
     pub fn text(&self, id: &str, args: &Args) -> Outgoing {
         let body = self.fill(id, args);
-        if body.trim().is_empty() {
-            return Outgoing::new(ReplyKind::Handler, id.to_string());
+        let out = if body.trim().is_empty() {
+            Outgoing::new(ReplyKind::Handler, id.to_string())
+        } else {
+            Outgoing::new(ReplyKind::Handler, body)
+        };
+        if Self::NO_FOOTER_PREFIXES
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+        {
+            return out.no_footer();
         }
-        Outgoing::new(ReplyKind::Handler, body)
+        out
     }
 
     pub fn bare() -> Outgoing {
