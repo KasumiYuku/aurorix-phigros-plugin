@@ -414,8 +414,8 @@ mod tests {
     #[test]
     fn request_blocks_are_shared_with_the_fx_engine() {
         let req = request();
-        assert!(req.recipe.is_valid());
-        assert_eq!(req.recipe.effects().len(), req.recipe.effects().len());
+        assert!(!req.recipe.key().is_empty());
+        assert!(!req.stage.is_clean());
         let _ = FairDeck::new();
     }
 

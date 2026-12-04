@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use aurorix_fx::{Effect, Recipe, Stage, STEPS};
+use aurorix_fx::{Recipe, Stage, STEPS, VARIANTS};
 use aurorix_phigros_plugin::cards::guess::{canvas_size, draw, GuessRequest, GUESS_QUALITY};
 use aurorix_phigros_plugin::cards::{card_request, register_fonts, with_device_scale};
 use aurorix_phigros_plugin::{assets_in, assets_root};
@@ -15,44 +15,11 @@ const GRID_SCALE: f32 = 0.6;
 
 const OUT: &str = "/tmp/guess_preview/phigros";
 
-const TEXTURES: [Effect; 4] = [
-    Effect::Mosaic,
-    Effect::Halftone,
-    Effect::Scanlines,
-    Effect::PixelSort,
-];
-
-const HEROES: [(&str, Effect); 8] = [
-    ("tile_shuffle", Effect::TileShuffle),
-    ("voronoi", Effect::Voronoi),
-    ("spotlight", Effect::Spotlight),
-    ("duotone", Effect::Duotone),
-    ("neon_edge", Effect::NeonEdge),
-    ("prism_echo", Effect::PrismEcho),
-    ("polar", Effect::Polar),
-    ("glitch", Effect::Glitch),
-];
-
 fn rows() -> Vec<(&'static str, Recipe)> {
-    let all = aurorix_fx::variants();
-    let mut out = Vec::new();
-    for (index, (name, hero)) in HEROES.iter().enumerate() {
-        let candidates: Vec<&Recipe> = all
-            .iter()
-            .filter(|recipe| recipe.hero == *hero && recipe.complement.is_some())
-            .collect();
-        let picked = if candidates.is_empty() {
-            Recipe {
-                hero: *hero,
-                complement: None,
-                texture: TEXTURES[index % TEXTURES.len()],
-            }
-        } else {
-            candidates[index % candidates.len()].clone()
-        };
-        out.push((*name, picked));
-    }
-    out
+    VARIANTS
+        .iter()
+        .map(|variant| (variant.key(), *variant))
+        .collect()
 }
 
 fn nodes(seed: u64) -> [(&'static str, Stage, bool); 5] {

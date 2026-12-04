@@ -715,7 +715,10 @@ pub fn fx_stage(round: &Round, now: i64) -> Stage {
 }
 
 pub fn stage_label(stage: &Stage) -> String {
-    format!("第 {}/{} 步 · {}", stage.step, FX_STEPS, stage.phase.label())
+    if stage.label.is_empty() {
+        return format!("第 {}/{} 步", stage.step, FX_STEPS);
+    }
+    format!("第 {}/{} 步 · {}", stage.step, FX_STEPS, stage.label)
 }
 
 fn current_step(round: &Round, now: i64) -> usize {
@@ -771,7 +774,7 @@ fn start_guess(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing {
 fn guess_render(service: &PhigrosService, round: &Round, stage: &Stage, r#final: bool) -> RenderCard {
     let request = GuessRequest {
         song_id: round.song_id.clone(),
-        recipe: round.recipe.clone(),
+        recipe: round.recipe,
         stage: *stage,
         seed: round.seed as u64,
         code: round.code.clone(),
@@ -2502,17 +2505,16 @@ mod tests {
         assert_eq!(FX_STEPS, 15);
         let seed = 0x1234_5678_u64;
         let opening = aurorix_fx::stage(seed, 1);
-        assert!((0.36..=0.40).contains(&opening.zoom), "{}", opening.zoom);
-        assert!((0.45..=0.50).contains(&opening.amount), "{}", opening.amount);
-        assert!((0.75..=0.85).contains(&opening.hero), "{}", opening.hero);
+        assert!((opening.zoom - 0.26).abs() < 1e-9, "{}", opening.zoom);
+        assert!((opening.level - 0.24).abs() < 1e-9, "{}", opening.level);
+        assert!((opening.noise - 0.85).abs() < 1e-9, "{}", opening.noise);
         let closing = aurorix_fx::stage(seed, FX_STEPS);
         assert!(!closing.is_clean(), "末步不许送出完整原画");
-        assert!((0.86..=0.92).contains(&closing.zoom), "{}", closing.zoom);
-        assert_eq!(closing.hero, 0.0);
-        assert_eq!(closing.accent, 0.0);
-        assert!(closing.texture <= 0.10, "{}", closing.texture);
+        assert!(closing.zoom < 1.0, "{}", closing.zoom);
+        assert!(closing.noise > 0.0, "{}", closing.noise);
         assert!(aurorix_fx::reveal(FX_STEPS).is_clean());
-        assert_eq!(stage_label(&aurorix_fx::stage(seed, 1)), "第 1/15 步 · 初始");
+        assert_eq!(stage_label(&aurorix_fx::stage(seed, 1)), "第 1/15 步");
+        assert_eq!(stage_label(&closing), format!("第 15/15 步 · {}", closing.label));
         let round = Round {
             game: Game::Guess,
             seed: seed as i64,
@@ -2520,10 +2522,7 @@ mod tests {
         };
         assert_eq!(current_step(&round, round.start_at), 1);
         assert_eq!(current_step(&round, round.start_at + GUESS_STEP_INTERVAL * 40), FX_STEPS + 1);
-        assert_eq!(
-            fx_stage(&round, round.start_at).phase,
-            aurorix_fx::Phase::Start
-        );
+        assert!(fx_stage(&round, round.start_at).label.is_empty());
     }
 
     #[test]
