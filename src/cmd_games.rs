@@ -1,5 +1,8 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+
+use aurorix_core::FairDeck;
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use aurorix_plugin::{CommandSpec, Invocation, Outgoing, PluginError, RenderCard};
@@ -252,36 +255,13 @@ enum LetterEnd {
     Notice(String),
 }
 
-struct Rng64 {
-    state: u64,
+fn deck() -> &'static FairDeck {
+    static DECK: OnceLock<FairDeck> = OnceLock::new();
+    DECK.get_or_init(FairDeck::new)
 }
 
-impl Rng64 {
-    fn new(seed: u64) -> Self {
-        Self {
-            state: seed | 1,
-        }
-    }
-
-    fn advance(&mut self) -> u64 {
-        let mut value = self.state;
-        value ^= value << 13;
-        value ^= value >> 7;
-        value ^= value << 17;
-        self.state = value;
-        value
-    }
-
-    fn unit(&mut self) -> f64 {
-        (self.advance() >> 11) as f64 / ((1_u64 << 53) as f64)
-    }
-
-    fn below(&mut self, limit: usize) -> usize {
-        if limit == 0 {
-            return 0;
-        }
-        (self.advance() % limit as u64) as usize
-    }
+fn tag_of(id: &str) -> u64 {
+    aurorix_core::deck_tag(id)
 }
 
 fn rounds(game: Game) -> &'static Mutex<HashMap<String, Round>> {
@@ -774,11 +754,7 @@ fn judge_round(
 }
 
 fn fresh_seed() -> i64 {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let step = SEQ.fetch_add(1, Ordering::Relaxed);
-    let now = crate::service::now_seconds() as u64;
-    now.wrapping_mul(1_000_000_007)
-        .wrapping_add(step.wrapping_mul(0x9E37_79B9_7F4A_7C15)) as i64
+    rand::random::<u64>() as i64
 }
 
 fn code_of(seed: i64) -> String {
@@ -786,12 +762,12 @@ fn code_of(seed: i64) -> String {
 }
 
 pub fn op_plan(seed: i64) -> Vec<&'static str> {
-    let mut rng = Rng64::new((seed as u64) ^ GUESS_OP_SEED);
+    let mut rng = StdRng::seed_from_u64((seed as u64) ^ GUESS_OP_SEED);
     let mut slots: Vec<(f64, &'static str)> = Vec::with_capacity(GUESS_STEPS);
     for (op, quota) in [(OP_ZOOM, 9_usize), (OP_CLEAR, 2_usize), (OP_NOISE, 4_usize)] {
         for index in 0..quota {
             let mut position = (index as f64 + 0.5) / quota as f64;
-            position += (rng.unit() - 0.5) * 2.0 * GUESS_OP_JITTER;
+            position += (rng.gen::<f64>() - 0.5) * 2.0 * GUESS_OP_JITTER;
             slots.push((position, op));
         }
     }
@@ -845,29 +821,28 @@ fn has_cover(service: &PhigrosService, song_id: &str) -> bool {
     !key.is_empty() && root.join(&key).is_file()
 }
 
-fn draw_song<'a>(service: &'a PhigrosService, rng: &mut Rng64) -> Option<&'a Song> {
-    let songs = service.catalog().songs();
+fn draw_song<'a>(service: &'a PhigrosService, session: &str) -> Option<&'a Song> {
+    let songs: Vec<&Song> = service
+        .catalog()
+        .songs()
+        .iter()
+        .filter(|song| has_cover(service, &song.id))
+        .collect();
     if songs.is_empty() {
         return None;
     }
-    for _ in 0..GUESS_DRAW_ATTEMPTS {
-        let song = &songs[rng.below(songs.len())];
-        if !has_cover(service, &song.id) {
-            continue;
-        }
-        return Some(song);
-    }
-    None
+    let tags: Vec<u64> = songs.iter().map(|song| tag_of(&song.id)).collect();
+    deck().draw(session, &tags).map(|index| songs[index])
 }
 
 fn start_guess(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing {
     let seed = fresh_seed();
-    let mut rng = Rng64::new(seed as u64);
-    let Some(song) = draw_song(service, &mut rng) else {
+    let mut rng = StdRng::seed_from_u64(seed as u64);
+    let Some(song) = draw_song(service, &format!("{key}:guess")) else {
         return PhigrosService::fail("曲库里抽不出带曲绘的曲子");
     };
     let variants = guess::guess_variants();
-    let variant = variants[rng.below(variants.len())].to_string();
+    let variant = variants[rng.gen_range(0..variants.len())].to_string();
     let round = Round {
         game: Game::Guess,
         song_id: song.id.clone(),
@@ -1331,14 +1306,6 @@ pub const TIER_ORDER: [Difficulty; 6] = [
     Difficulty::Sp,
 ];
 
-pub fn tier_quota(level: Difficulty) -> f64 {
-    match level {
-        Difficulty::Ez | Difficulty::Hd => 0.1,
-        Difficulty::In | Difficulty::At => 47.0,
-        Difficulty::Legacy | Difficulty::Sp => 3.0,
-    }
-}
-
 pub fn weighted_pick(weights: &[f64], unit: f64) -> Option<usize> {
     let total: f64 = weights.iter().filter(|weight| **weight > 0.0).sum();
     if total <= 0.0 {
@@ -1357,15 +1324,20 @@ pub fn weighted_pick(weights: &[f64], unit: f64) -> Option<usize> {
     weights.iter().rposition(|weight| *weight > 0.0)
 }
 
+struct ClipPool<'a> {
+    songs: Vec<&'a Song>,
+    tags: Vec<u64>,
+    levels: HashMap<String, Vec<Difficulty>>,
+}
+
 fn clip_pool<'a>(
     catalog: &'a Catalog,
     library: &crate::videoclip::Library,
     want: &ClipWant,
-) -> Vec<(Difficulty, Vec<&'a Song>)> {
-    let mut buckets: Vec<(Difficulty, Vec<&Song>)> = TIER_ORDER
-        .iter()
-        .map(|level| (*level, Vec::new()))
-        .collect();
+) -> ClipPool<'a> {
+    let mut songs: Vec<&'a Song> = Vec::new();
+    let mut tags: Vec<u64> = Vec::new();
+    let mut levels: HashMap<String, Vec<Difficulty>> = HashMap::new();
     for entry in library.entries() {
         let Some(level) = Difficulty::parse(entry.level.as_str()) else {
             continue;
@@ -1387,16 +1359,53 @@ fn clip_pool<'a>(
                 continue;
             }
         }
-        let Some((_, list)) = buckets.iter_mut().find(|(slot, _)| *slot == level) else {
-            continue;
-        };
-        if list.last().is_some_and(|last| last.id == song.id) {
-            continue;
-        }
-        list.push(song);
+        push_clip_song(&mut songs, &mut tags, &mut levels, song, level);
     }
-    buckets.retain(|(_, list)| !list.is_empty());
-    buckets
+    ClipPool {
+        songs,
+        tags,
+        levels,
+    }
+}
+
+fn push_clip_song<'a>(
+    songs: &mut Vec<&'a Song>,
+    tags: &mut Vec<u64>,
+    levels: &mut HashMap<String, Vec<Difficulty>>,
+    song: &'a Song,
+    level: Difficulty,
+) {
+    let owned = levels.entry(song.id.clone()).or_default();
+    if owned.contains(&level) {
+        return;
+    }
+    owned.push(level);
+    if owned.len() == 1 {
+        songs.push(song);
+        tags.push(tag_of(&song.id));
+    }
+}
+
+fn pick_clip_level(levels: &[Difficulty]) -> Option<Difficulty> {
+    const PREFER: [(Difficulty, f64); 6] = [
+        (Difficulty::At, 60.0),
+        (Difficulty::In, 40.0),
+        (Difficulty::Hd, 2.0),
+        (Difficulty::Ez, 1.0),
+        (Difficulty::Legacy, 1.0),
+        (Difficulty::Sp, 1.0),
+    ];
+    let weights: Vec<f64> = levels
+        .iter()
+        .map(|level| {
+            PREFER
+                .iter()
+                .find(|(known, _)| known == level)
+                .map(|(_, weight)| *weight)
+                .unwrap_or(1.0)
+        })
+        .collect();
+    weighted_pick(&weights, rand::random::<f64>()).map(|index| levels[index])
 }
 
 fn start_clip(
@@ -1422,7 +1431,7 @@ fn start_clip(
         return PhigrosService::fail("视频素材还没就绪，等一会儿再试");
     };
     let pool = clip_pool(service.catalog(), library, &want);
-    if pool.is_empty() {
+    if pool.songs.is_empty() {
         return match args {
             Some(text) => PhigrosService::notice(format!(
                 "没有「{}」这个条件下的谱面素材，换个难度或者直接发 /p clip",
@@ -1432,13 +1441,14 @@ fn start_clip(
         };
     }
     let seed = fresh_seed();
-    let mut rng = Rng64::new(seed as u64);
-    let weights: Vec<f64> = pool.iter().map(|(level, _)| tier_quota(*level)).collect();
-    let Some(index) = weighted_pick(&weights, rng.unit()) else {
+    let Some(song) = deck()
+        .draw(&format!("{key}:clip"), &pool.tags)
+        .map(|index| pool.songs[index])
+    else {
         return PhigrosService::fail("曲库里抽不出能出题的谱面");
     };
-    let (level, list) = &pool[index];
-    let Some(song) = list.get(rng.below(list.len())).copied() else {
+    let levels = pool.levels.get(&song.id).cloned().unwrap_or_default();
+    let Some(difficulty) = pick_clip_level(&levels) else {
         return PhigrosService::fail("曲库里抽不出能出题的谱面");
     };
     let round = Round {
@@ -1446,8 +1456,8 @@ fn start_clip(
         song_id: song.id.clone(),
         title: song.title.clone(),
         code: code_of(seed),
-        variant: level.name().to_string(),
-        difficulty: *level,
+        variant: difficulty.name().to_string(),
+        difficulty,
         start_at: now,
         seed,
         step: 1,
@@ -1468,7 +1478,8 @@ fn start_letter(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing 
         return PhigrosService::fail("曲库里还没有曲子");
     }
     let seed = fresh_seed();
-    let mut rng = Rng64::new(seed as u64);
+    let tags: Vec<u64> = songs.iter().map(|song| tag_of(&song.id)).collect();
+    let session = format!("{key}:letter");
     let want = service.settings().letter_songs.min(LETTER_SONGS_MAX);
     let mut boards: Vec<Board> = Vec::new();
     let mut song_ids: Vec<String> = Vec::new();
@@ -1477,7 +1488,10 @@ fn start_letter(service: &Arc<PhigrosService>, key: &str, now: i64) -> Outgoing 
         if boards.len() >= want {
             break;
         }
-        let song = &songs[rng.below(songs.len())];
+        let Some(index) = deck().draw(&session, &tags) else {
+            break;
+        };
+        let song = &songs[index];
         if song_ids.contains(&song.id) {
             continue;
         }
@@ -2645,13 +2659,68 @@ mod tests {
         assert!((window_at(3, Difficulty::Ez) - 10.0).abs() < f64::EPSILON);
         assert!((window_at(40, Difficulty::In) - CLIP_MAX_WINDOW).abs() < f64::EPSILON);
         assert!((window_at(0, Difficulty::Legacy) - 2.0).abs() < f64::EPSILON);
-        assert!((tier_quota(Difficulty::In) - 47.0).abs() < f64::EPSILON);
         assert_eq!(weighted_pick(&[1.0, 3.0], 0.0), Some(0));
         assert_eq!(weighted_pick(&[1.0, 3.0], 0.99), Some(1));
         assert_eq!(weighted_pick(&[0.0], 0.5), None);
         assert_eq!(parse_clip_want("at").map(|want| want.level), Some(Some(Difficulty::At)));
         assert!(parse_clip_want("15+").is_some());
         assert!(parse_clip_want("曲名").is_none());
+    }
+
+    #[test]
+    fn clip_level_weights_leave_song_odds_alone() {
+        let mut at = 0_usize;
+        let rounds = 20_000_u32;
+        for _ in 0..rounds {
+            match pick_clip_level(&[Difficulty::In, Difficulty::At]) {
+                Some(Difficulty::At) => at += 1,
+                Some(Difficulty::In) => {}
+                other => panic!("不该出现 {other:?}"),
+            }
+        }
+        let share = at as f64 / f64::from(rounds);
+        assert!((share - 0.6).abs() < 0.02, "AT 占比 {share:.3}");
+        assert_eq!(pick_clip_level(&[Difficulty::Hd]), Some(Difficulty::Hd));
+        assert_eq!(pick_clip_level(&[]), None);
+    }
+
+    #[test]
+    fn clip_pool_keeps_one_entry_per_song() {
+        let first = Song {
+            id: String::from("s1"),
+            title: String::from("一"),
+            ..Song::default()
+        };
+        let second = Song {
+            id: String::from("s2"),
+            title: String::from("二"),
+            ..Song::default()
+        };
+        let mut songs: Vec<&Song> = Vec::new();
+        let mut tags: Vec<u64> = Vec::new();
+        let mut levels: HashMap<String, Vec<Difficulty>> = HashMap::new();
+        for (song, level) in [
+            (&first, Difficulty::In),
+            (&first, Difficulty::At),
+            (&first, Difficulty::At),
+            (&second, Difficulty::At),
+        ] {
+            push_clip_song(&mut songs, &mut tags, &mut levels, song, level);
+        }
+        assert_eq!(songs.len(), 2, "同一首曲目的 IN/AT 只能算一次抽题机会");
+        assert_eq!(tags.len(), 2);
+        assert_eq!(levels["s1"], vec![Difficulty::In, Difficulty::At]);
+        assert_eq!(levels["s2"], vec![Difficulty::At]);
+        let mut drawn: Vec<u64> = (0..2)
+            .filter_map(|_| deck().draw("test:clip", &tags))
+            .map(|index| tags[index])
+            .collect();
+        drawn.sort_unstable();
+        assert_eq!(drawn, {
+            let mut expected = tags.clone();
+            expected.sort_unstable();
+            expected
+        });
     }
 
     #[test]
