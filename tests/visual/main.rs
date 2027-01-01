@@ -1,0 +1,11 @@
+mod ahv_verify;
+mod b30_verify;
+mod overview_verify;
+mod scheduler_dispatch;
+mod score_verify;
+mod settlement_verify;
+mod song_verify;
+mod songinfo_verify;
+mod suggest_verify;
+mod sync_verify;
+mod trend_verify;
